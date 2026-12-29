@@ -1,4 +1,4 @@
-renpho-api
+renpho-api==0.5.1
 garminconnect
 garth
 fastapi

@@ -115,100 +115,29 @@ class RenphoService:
         if not self.email or not self.password:
             raise ValueError("Renpho email and password are required.")
 
-        # Try using renpho library first
-        try:
-            from renpho import RenphoClient
-            self.client = RenphoClient(self.email, self.password)
-            self.client.login()
-            self._is_logged_in = True
-            logger.info("Successfully logged into Renpho via renpho library.")
-            return True
-        except ImportError:
-            logger.warning("renpho package not found, using fallback REST client.")
-            return self._login_fallback()
-        except Exception as e:
-            logger.error(f"Renpho library login error: {e}. Trying fallback REST client...")
-            return self._login_fallback()
+        # The legacy renpho.mainstarcloud.com REST API is retired; the renpho-api
+        # library talks to the current cloud.renpho.com API. Surface any error
+        # from it directly instead of masking it behind a dead fallback endpoint.
+        from renpho import RenphoClient
 
-    def _login_fallback(self) -> bool:
-        import requests
-        import hashlib
-        
-        # Unofficial Renpho mobile API endpoints
-        LOGIN_URL = "https://renpho.mainstarcloud.com/api/v3/users/login"
-        headers = {
-            "Content-Type": "application/json",
-            "User-Agent": "Renpho/2.6.0 (iPhone; iOS 16.0; Scale)",
-            "app_id": "Renpho",
-            "terminal_type": "2"
-        }
-        
-        # MD5 password hash if needed
-        pw_hash = hashlib.md5(self.password.encode('utf-8')).hexdigest()
-        
-        payload = {
-            "email": self.email,
-            "password": pw_hash,
-            "secure_password": self.password
-        }
-        
-        try:
-            resp = requests.post(LOGIN_URL, json=payload, headers=headers, timeout=15)
-            if resp.status_code == 200:
-                data = resp.json()
-                if data.get("code") == 200 or "terminal_user_session_key" in data:
-                    self._session_key = data.get("terminal_user_session_key") or data.get("result", {}).get("session_key")
-                    self._user_id = data.get("result", {}).get("user_id")
-                    self._is_logged_in = True
-                    logger.info("Successfully logged into Renpho via fallback REST API.")
-                    return True
-                else:
-                    raise Exception(f"Renpho login API response error: {data.get('msg', 'Unknown error')}")
-            else:
-                raise Exception(f"Renpho login HTTP error: status {resp.status_code}")
-        except Exception as ex:
-            logger.error(f"Fallback Renpho login failed: {ex}")
-            raise ex
+        self.client = RenphoClient(self.email, self.password)
+        self.client.login()
+        self._is_logged_in = True
+        logger.info("Successfully logged into Renpho via renpho library.")
+        return True
 
     def get_measurements(self, limit: int = 100) -> List[RenphoMeasurement]:
         if not self._is_logged_in:
             self.login()
 
-        measurements_raw = []
-
-        if self.client:
-            try:
-                if hasattr(self.client, "get_all_measurements"):
-                    raw = self.client.get_all_measurements()
-                    if isinstance(raw, list):
-                        measurements_raw = raw
-                    elif isinstance(raw, dict) and "weight_list" in raw:
-                        measurements_raw = raw["weight_list"]
-                elif hasattr(self.client, "get_measurements"):
-                    raw = self.client.get_measurements()
-                    measurements_raw = raw if isinstance(raw, list) else []
-            except Exception as e:
-                logger.error(f"Error fetching measurements via renpho library: {e}")
-
-        if not measurements_raw and hasattr(self, "_session_key"):
-            # Fetch via fallback REST API
-            import requests
-            FETCH_URL = "https://renpho.mainstarcloud.com/api/v3/measurements/get_list"
-            headers = {
-                "User-Agent": "Renpho/2.6.0 (iPhone; iOS 16.0; Scale)",
-                "terminal_user_session_key": self._session_key
-            }
-            params = {"user_id": self._user_id, "limit": limit}
-            try:
-                resp = requests.get(FETCH_URL, headers=headers, params=params, timeout=15)
-                if resp.status_code == 200:
-                    res = resp.json()
-                    measurements_raw = res.get("result", {}).get("weight_list", []) or res.get("weight_list", [])
-            except Exception as ex:
-                logger.error(f"Error fetching measurements via fallback REST API: {ex}")
+        raw = self.client.get_all_measurements()
+        if isinstance(raw, dict) and "weight_list" in raw:
+            raw = raw["weight_list"]
+        elif not isinstance(raw, list):
+            raw = []
 
         # Parse & normalize
-        results = [RenphoMeasurement(m) for m in measurements_raw]
+        results = [RenphoMeasurement(m) for m in raw]
         # Sort newest first
         results.sort(key=lambda m: m.timestamp_epoch, reverse=True)
         return results[:limit]
